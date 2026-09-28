@@ -11,19 +11,12 @@ GENERACION_ANUAL_KWH = 1_800_000.0
 
 GENERACION_MENSUAL_KWH = GENERACION_ANUAL_KWH / 12
 
-CAPACIDAD_INSTALADA_KWP = None
-
 
 # =========================================================
 # 2. PARÁMETROS REGULATORIOS
 # =========================================================
 
 PDE_MAXIMO_LEGAL = 0.099
-
-MIN_FRONTERAS = 11
-
-LIMITE_AGPE_KWP = 1000.0
-LIMITE_CIN_AC_KW = 100.0
 
 
 # =========================================================
@@ -127,9 +120,9 @@ def pde_escenario_minimo(consumo):
 #   Antes aquí vivía la lista de los 12 contratos con su PDE declarado. Se
 #   quitó porque el PDE ya no sale de repartir la planta entre los miembros,
 #   sino del plan que elige el usuario: la calculadora no necesita saber
-#   quién más está adentro. Las funciones repartir_por_consumo() y
-#   validar_comunidad() siguen aquí abajo, intactas, para quien arme la
-#   comunidad y para la verificación contra el Excel.
+#   quién más está adentro. repartir_por_consumo() sigue aquí abajo porque es
+#   la función con la que se comprueba que este modelo da lo mismo que el
+#   Excel del socio.
 
 MIEMBROS_ACTUALES = 12
 
@@ -212,50 +205,6 @@ def seccion(texto):
 # =========================================================
 # VALIDACIÓN REGULATORIA
 # =========================================================
-
-def validar_comunidad(pdes, n_fronteras):
-    """Devuelve (ok, lista_de_hallazgos). Un hallazgo es (nivel, mensaje)."""
-    hallazgos = []
-
-    suma = sum(pdes)
-    if abs(suma - 1.0) > 1e-6:
-        hallazgos.append(("ERROR", f"La suma de los PDE es {pct(suma, 4)}, debe ser 100,0000 % (Art. 19)."))
-
-    violan = [i for i, p in enumerate(pdes) if p >= 0.10]
-    if violan:
-        hallazgos.append(("ERROR",
-            f"{len(violan)} usuario(s) con PDE >= 10 %. Rompe el Art. 20 num. 1 iii): "
-            "TODA la comunidad pierde el crédito de energía, no solo ese usuario."))
-
-    if any(p < 0 for p in pdes):
-        hallazgos.append(("ERROR", "Hay PDE negativos. La reasignación pidió más de lo disponible."))
-
-    if n_fronteras < MIN_FRONTERAS:
-        hallazgos.append(("ERROR",
-            f"Con {n_fronteras} fronteras es imposible que todos queden por debajo del 10 %. "
-            f"Se necesitan al menos {MIN_FRONTERAS}."))
-
-    if CAPACIDAD_INSTALADA_KWP is not None:
-        if CAPACIDAD_INSTALADA_KWP > LIMITE_AGPE_KWP:
-            hallazgos.append(("ERROR",
-                f"Capacidad instalada {formatear(CAPACIDAD_INSTALADA_KWP, 0)} kWp > "
-                f"{formatear(LIMITE_AGPE_KWP, 0)} kWp (límite AGPE, Res. UPME 281/2015). "
-                "Aplica el Art. 20 num. 3: no hay crédito de energía y este modelo no aplica."))
-        cin_ac = CAPACIDAD_INSTALADA_KWP / n_fronteras
-        if cin_ac > LIMITE_CIN_AC_KW:
-            hallazgos.append(("ERROR",
-                f"CIN_AC = {formatear(cin_ac, 1)} kW > {formatear(LIMITE_CIN_AC_KW, 0)} kW "
-                "(Art. 18 y Art. 20 num. 1 ii). La comunidad cae al régimen del numeral 2."))
-        else:
-            hallazgos.append(("OK", f"CIN_AC = {formatear(cin_ac, 1)} kW (límite {formatear(LIMITE_CIN_AC_KW, 0)} kW)."))
-    else:
-        hallazgos.append(("AVISO",
-            "CAPACIDAD_INSTALADA_KWP no está definida: no se validaron el límite de 1 MW "
-            "ni CIN_AC <= 100 kW."))
-
-    ok = not any(n == "ERROR" for n, _ in hallazgos)
-    return ok, hallazgos
-
 
 # =========================================================
 # ASIGNACIÓN DE PDE
@@ -447,7 +396,11 @@ def proyectar(consumo, pde, cu0, cv0, cu_ce0, contrib, anios):
 
     El CU y el Cv suben con la inflación de la red; el CU_CE con la de la CE.
     El PDE no se mueve: se asume que el acuerdo con la comunidad se mantiene.
-    Como la red sube más rápido que la CE, la brecha se abre y el ahorro crece.
+
+    Hoy las dos inflaciones están en 5 %. Con ellas iguales el ahorro crece en
+    pesos —porque la factura también crece— pero se queda en el mismo
+    porcentaje de la factura año tras año. El ahorro solo ganaría terreno en
+    porcentaje si INFLACION_RED_ANUAL fuera mayor que INFLACION_CE_ANUAL.
     """
     filas = []
     acumulado = 0.0
@@ -542,9 +495,9 @@ def main():
               f"{pct(r['ahorro_pct'], 1):>11}")
     print("-" * 78)
 
-    # Única validación que le corresponde a una calculadora: el tope individual.
-    # Las de comunidad (Sigma PDE = 100 %, minimo 11 fronteras, CIN_AC) las hace
-    # validar_comunidad() cuando se arma el roster, no aquí.
+    # Única validación que le corresponde a una calculadora: el tope individual
+    # por usuario. Esta herramienta calcula para un cliente a la vez y no sabe
+    # quién más está en la comunidad.
     peor = max(p for p, _ in resultados.values())
     if peor >= 0.10:
         print(f"  [ERROR] Un PDE de {pct(peor, 3)} rompe el Art. 20 num. 1 iii).")
