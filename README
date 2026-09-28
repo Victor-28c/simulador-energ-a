@@ -16,14 +16,11 @@ ahorro, y si le interesa se descarga un informe con su nombre y sus números.
 Son tres archivos y cada uno hace una cosa sola.
 
 ```
-                  simulador_ce.py
-                  hace todas las cuentas
-                          |
-            +-------------+-------------+
-            |                           |
-    app_streamlit.py  ---------->  informe_pdf.py
-    lo muestra en      le pasa los   lo imprime
-    pantalla           resultados    en PDF
+   simulador_ce.py  ..........  hace todas las cuentas
+          |
+          |-->  app_streamlit.py  ....  lo muestra en pantalla
+          |
+          |-->  informe_pdf.py  ......  lo imprime en PDF
 ```
 
 **Esa división es a propósito y no se debe romper.** La página y el informe no
@@ -39,25 +36,53 @@ Es el único archivo que hace cuentas. Todo lo demás depende de él.
 
 **Qué calcula, en orden:**
 
-**1. El precio del kWh de la comunidad** — `precio_por_descuento()`. No se escribe a mano: se acuerda un
-descuento sobre el CU de la factura del cliente y el precio sale de ahí.
+**1. El precio del kWh de la comunidad** — `precio_por_descuento()`. Usamos esta
+fórmula para calcularlo:
 
 ```
 precio = CU × (1 − descuento) − Cv
 ```
 
-Es la misma fórmula del Excel del socio (celda D10). Está verificada contra ese
-Excel en 192 escenarios, sin una sola diferencia.
+El **CU** y el **Cv** se ingresan en la página, y el **descuento** se selecciona
+ahí mismo. O sea que el precio no se escribe a mano: sale de esos tres valores.
+
+Es la misma fórmula del Excel del socio, y está verificada contra ese Excel en
+192 escenarios sin una sola diferencia.
 
 **2. El PDE** — `pde_por_cobertura()`. Es el porcentaje de la generación de la
-planta que le corresponde al cliente. Se deriva de su consumo: se mira qué parte de su consumo
-queremos cubrir, se divide entre lo que genera la planta al mes, y si el
-resultado se pasa del tope legal se recorta.
+planta que le corresponde al cliente. Sale de su consumo:
+
+```
+PDE = (cobertura × consumo del cliente) / generación mensual de la planta
+```
+
+La **cobertura** es qué parte del consumo se quiere cubrir, y es lo único que
+cambia entre los planes:
+
+- **Estándar** — cubre el **80 %** del consumo. Es el plan con el que trabaja la
+  página: alimenta el número grande, la factura de antes y después y la
+  proyección.
+
+  ```
+  PDE = (0,80 × consumo) / generación mensual
+  ```
+
+- **Básico** — `pde_escenario_minimo()`. Es el ahorro mínimo: un PDE del **3 %**
+  de la generación, topado para que nunca se pase del Estándar.
+
+  ```
+  PDE = el menor entre 3 % y el PDE del Estándar
+  ```
+
+- **Premium** — cubriría hasta el 100 % del consumo, pero **no se calcula**. La
+  página no muestra cifra: solo invita a contactar al asesor.
+
+Si el PDE que sale se pasa del máximo por usuario, se recorta ahí.
 
 **3. La energía asignada** — `energia_asignada()`. Es ese PDE convertido en kWh.
 
-**4. El balance del mes** — `balance_mensual()`. Aquí está el corazón del modelo. Arma dos facturas y
-las resta:
+**4. El balance del mes** — `balance_mensual()`. Aquí está el corazón del modelo.
+Arma dos facturas y las resta:
 
 ```
 SIN comunidad     consumo × CU × 1,20
@@ -69,22 +94,16 @@ CON comunidad     lo que le sigue comprando a la red, con contribución
 AHORRO            la diferencia entre las dos
 ```
 
-Ese segundo renglón —el cargo de comercialización— Sale del Art. 26 de la Res. CREG 174 de 2021: por cada kWh
-permutado el comercializador acredita el CU y cobra de vuelta el Cv.
+Ese segundo renglón es el cargo que el comercializador sigue cobrando por cada
+kWh que le cubrimos. Es el que casi todos los modelos olvidan, y sin él el ahorro
+sale más alto de lo que en realidad es.
 
 Devuelve todo desglosado: la energía asignada, la que sigue comprando a la red,
 la factura de antes, la de ahora partida en sus tres pedazos, el ahorro del mes,
 el del año y el porcentaje de la factura.
 
-**5. La proyección** — `proyectar()`. Repite ese mismo mes una vez por año, moviendo solo los
-precios con la inflación, y va acumulando.
-
-**6. El reparto de una comunidad completa.** `repartir_por_consumo()` recibe los
-consumos de varios usuarios y reparte el 100 % de la planta entre todos, con la
-misma cobertura para cada uno, recortando a quien choque contra el tope.
-`validar_comunidad()` revisa que la suma dé 100 %, que ningún PDE llegue al 10 %
-y que haya suficientes fronteras. Esas dos funciones no las usa la página: están
-para armar y revisar comunidades reales.
+**5. La proyección** — `proyectar()`. Repite ese mismo mes una vez por año,
+moviendo solo los precios con la inflación, y va acumulando.
 
 **Se puede usar sola**, sin página, corriendo `python3 simulador_ce.py`. Pregunta
 los datos por consola y escupe el mismo cálculo.
@@ -157,30 +176,27 @@ imprime a PDF desde el navegador. Sale idéntico porque es la misma plantilla.
 | `.streamlit/config.toml` | El tema de la página: los colores de la marca. Va dentro de una carpeta llamada `.streamlit`, con el punto al principio. |
 | `logo_wepower.png` | El logo, en el encabezado de la página y en todas las del informe. Si falta, sale el nombre en texto. |
 
+
 ---
 
 ## Las reglas que no se pueden romper
 
-No son decisiones nuestras. Salen de la regulación y del negocio. Están todas en
-la sección de parámetros de `simulador_ce.py`.
-
 | Regla | Constante | Por qué |
 |---|---|---|
-| **Cada usuario por debajo del 10 %** de la generación | `PDE_MAXIMO_LEGAL = 0.099` | Art. 20, Res. CREG 101 072 de 2025. Si un solo usuario se pasa, **la comunidad entera** pierde el régimen de créditos de energía. Por eso 9,9 y no 10. |
-| **Mínimo 11 fronteras** | `MIN_FRONTERAS = 11` | Sale de la anterior: con 10 usuarios el promedio da exactamente 10 %, y eso ya no es "menos del 10 %". |
-| **Contribución del 20 %** | `CONTRIBUCION = 0.20` | Ley 142 de 1994. Los industriales exentos por código CIIU (Ley 1430 de 2010) no la pagan, y eso cambia el ahorro. |
-| **Consumo mínimo de 4.500 kWh/mes** | `CONSUMO_MINIMO_KWH` | El servicio es para empresas, no para hogares (RN-011). Por debajo de eso no se cotiza. |
+| **Cada usuario por debajo del 10 %** de la generación de la planta | `PDE_MAXIMO_LEGAL = 0.099` | Es el máximo legal por usuario. Se deja en 9,9 % para no quedar justo sobre el límite. |
+| **Contribución del 20 %** | `CONTRIBUCION = 0.20` | Es la contribución que pagan los usuarios comerciales e industriales. En la página se marca si el cliente la paga o no. |
+| **Consumo mínimo de 4.500 kWh/mes** | `CONSUMO_MINIMO_KWH` | Es el consumo mínimo para hacer una oferta. Por debajo de eso la página no cotiza. |
 
-El **PDE que muestra la herramienta es una estimación** derivada del consumo. El
-definitivo se pacta al firmar, con la comunidad ya armada.
+El **PDE que muestra la herramienta es una estimación** derivada del consumo del
+cliente. El definitivo se pacta al firmar.
 
 
 ---
 
 ## Dónde se cambia cada cosa
 
-Todo lo que se toca con frecuencia está en constantes, arriba de cada archivo.
-No busques estos valores regados por el código: están en un solo sitio.
+Lo principal está arriba de cada código, en constantes, para no tener que buscarlo
+regado por el archivo. Estos valores se pueden cambiar según lo que se quiera.
 
 **En `simulador_ce.py`**
 
@@ -190,7 +206,6 @@ No busques estos valores regados por el código: están en un solo sitio.
 | `TOPE_CONSUMO` | Qué parte del consumo cubre el plan Estándar | 80 % |
 | `PDE_ESCENARIO_MINIMO` | El PDE del plan Básico | 3 % |
 | `INFLACION_RED_ANUAL` / `INFLACION_CE_ANUAL` | Cuánto sube cada precio al año en la proyección | 5 % y 5 % |
-| `CAPACIDAD_INSTALADA_KWP` | La potencia de la planta | **Pendiente**, sigue en `None` |
 
 Si dejas las dos inflaciones distintas, los textos de la página y del informe se
 reacomodan solos: dejan de decir "suben lo mismo" y explican qué pasa con la
@@ -201,69 +216,20 @@ brecha.
 | Constante | Qué es |
 |---|---|
 | `DESCUENTOS` | Los descuentos del selector. Hoy "10 %" y "Otro". |
-| `ASESOR_NOMBRE`, `ASESOR_TEL`, `ASESOR_MAIL` | Los datos del asesor que salen en el informe. |
-| `COMERCIALIZADORES` | La lista del desplegable. Sale del Boletín Tarifario de la Superintendencia de Servicios Públicos. Conviene revisarla de vez en cuando. |
-| `ANIOS_MAXIMOS` | Hasta cuántos años se puede proyectar. Son 10 porque es lo que cabe en la página del informe; con 11 el PDF se pasa a 9 páginas. |
-| `AZUL`, `NARANJA`, … | Los colores. Son los mismos de `informe_pdf.py`: si cambia la marca hay que cambiarlos en los dos. |
+| `ASESOR_NOMBRE`, `ASESOR_TEL`, `ASESOR_MAIL` | Los datos del asesor que salen en el informe. Se cambian aquí. |
+| `COMERCIALIZADORES` | La lista del desplegable. Conviene revisarla de vez en cuando. |
+| `ANIOS_MAXIMOS` | Los años máximos de proyección. Son 10, y se puede cambiar. |
 
 **En `informe_pdf.py`**
 
 | Constante | Qué es |
 |---|---|
-| `NOMBRE_SPV` | Quién estructura el proyecto y administra la comunidad. Hoy, "We Club". |
+| `NOMBRE_SPV` | Quién estructura el proyecto y administra la comunidad. Hoy, "We Club". Se cambia aquí si cambia el nombre. |
 | `ETAPAS` | Las cuatro etapas del cronograma de la página 6, con sus semanas. El dibujo se reacomoda solo. |
-
-
----
-
-## Cómo se corre
-
-En tu computador:
-
-```bash
-pip install -r requirements.txt
-streamlit run app_streamlit.py
-```
-
-En Streamlit Cloud, la app lee lo que haya en GitHub: subes los archivos, entras
-a **Manage app** y le das **Reboot**.
-
-Después de tocar cualquier cosa, las tres pruebas tienen que terminar en verde:
-
-```bash
-python3 test_simulador.py
-python3 verificar_vs_excel.py
-python3 auditoria_comentarios.py
-```
-
-La última existe porque ya pasó una vez que se arregló un texto en el informe y
-se quedó sin arreglar en la página.
 
 
 ---
 
 ## Lo que falta
 
-- **La potencia de la planta** (`CAPACIDAD_INSTALADA_KWP`) sigue sin dato.
-- **El envío del informe por correo** (RF-010). Hoy se descarga, no se envía.
-- **La base de datos de clientes potenciales** (RF-011 y RF-014). Hoy no se
-  guarda nada: la oferta se genera y se va.
-- **La edición de parámetros sin código** (RF-012). Desde la pantalla se ajustan
-  CU, Cv, contribución, descuento y años; el tope de cobertura, el PDE máximo, el
-  PDE mínimo y el IPC siguen siendo constantes del código.
-- **El texto de habeas data** sigue como marcador provisional, pendiente de
-  Jurídica (Ley 1581 de 2012).
-
-
----
-
-## Dos advertencias para el que venga después
-
-**No metas cuentas en la página ni en el informe.** Si necesitas un número nuevo,
-lo calcula `simulador_ce.py` y se lo pasa a los otros dos. Es lo único que
-garantiza que la pantalla y el papel digan lo mismo.
-
-**No borres las frases obligatorias del informe.** Que las cifras son una
-estimación y no una oferta vinculante, la autorización de tratamiento de datos y
-la mención a las resoluciones CREG tienen que estar. `auditoria_comentarios.py`
-avisa si alguna se cae.
+- **El envío del informe por correo.** Hoy se descarga, no se envía.
