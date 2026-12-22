@@ -32,6 +32,20 @@ NOMBRE_SPV = "We Club"
 GRIS = "#5A6472"
 GRIS_CLARO = "#EEF1F6"
 
+#  Las cuatro etapas del cronograma de la página 6. El ancho de cada tramo es
+#  proporcional a sus semanas, así el dibujo no miente: el tramo de 10 semanas
+#  se ve cinco veces más largo que el de 2.
+#  El total del título ("16 semanas") y la nota de abajo (cuántas dependen de
+#  la empresa y cuántas de We Club) se SUMAN de esta lista: si se cambia una
+#  etapa, todo sigue cuadrando. Una etapa es de We Club si su tercer dato dice
+#  "We Club"; si no, es de la empresa.
+ETAPAS = [
+    ("Estudio de su consumo", 2, "Usted facilita la copia"),
+    ("Firma de la afiliación", 2, "Usted firma"),
+    ("Medidor y trámites", 10, "Lo gestiona We Club"),
+    ("Puesta en marcha", 2, "Lo gestiona We Club"),
+]
+
 
 def _logo_base64():
     """Mete el logo dentro del HTML para no depender de rutas al imprimir."""
@@ -230,17 +244,6 @@ li {{ margin-bottom: 1.5mm; }}
 """
 
 
-#  Las cuatro etapas del cronograma. El ancho de cada tramo es proporcional
-#  a sus semanas, así el dibujo no miente: el tramo de 10 semanas se ve cinco
-#  veces más largo que el de 2.
-ETAPAS = [
-    ("Estudio de su consumo", 2, "Usted facilita la copia"),
-    ("Firma de la afiliación", 2, "Usted firma"),
-    ("Medidor y trámites", 10, "Lo gestiona We Club"),
-    ("Puesta en marcha", 2, "Lo gestiona We Club"),
-]
-
-
 def _crono():
     """Dibuja el cronograma como una línea de tiempo en SVG."""
     total = sum(e[1] for e in ETAPAS)
@@ -311,15 +314,21 @@ def _barras_kwh(d):
     lo fuera no habría ahorro, y la página ni siquiera llega hasta aquí).
     """
     base = d["costo_red_kwh"]
+    #  El bloque gris es lo que el comercializador sigue cobrando por kWh
+    #  cubierto: el Cv, con su alumbrado público si el cliente lo paga.
+    cv_fact = d.get("cv_facturado", d["cv"])
     pc_club = d["cu_ce"] / base * 100
-    pc_com = d["cv"] / base * 100
+    pc_com = cv_fact / base * 100
     pc_hueco = 100 - pc_club - pc_com
 
     #  Con el hueco muy angosto el rótulo no cabe y sale cortado. En ese caso
     #  se calla: la cifra grande de abajo ya lo dice, y más grande.
     rotulo = cop(d["ahorro_kwh"], 2) if pc_hueco >= 14 else ""
     #  Lo mismo con el cargo de comercialización, que es el bloque más angosto.
-    com = cop(d["cv"], 2) if pc_com >= 11 else ""
+    com = cop(cv_fact, 2) if pc_com >= 11 else ""
+    ley_com = ("comercialización y su alumbrado público, que su comercializador "
+               "le sigue cobrando" if cv_fact > d["cv"] else
+               "comercialización, que su comercializador le sigue cobrando")
 
     return f"""
   <div class="kbarras">
@@ -339,8 +348,8 @@ def _barras_kwh(d):
     </div>
     <div class="kleyenda">
       <b style="color:{AZUL}">&#9632;</b> energía de We Club &nbsp;·&nbsp;
-      <b style="color:#93A7C4">&#9632;</b> comercialización, que su comercializador
-      le sigue cobrando &nbsp;·&nbsp; el espacio en blanco es lo que usted deja de pagar
+      <b style="color:#93A7C4">&#9632;</b> {ley_com} &nbsp;·&nbsp; el espacio en
+      blanco es lo que usted deja de pagar
     </div>
     <div class="kremate">
       <div class="kcifra">{cop(d['ahorro_kwh'], 2)}</div>
@@ -385,6 +394,35 @@ def construir_html(d):
         f'<td style="width:34%"><div class="barra">'
         f'<div style="width:{p["acumulado"]/tope*100:.1f}%"></div></div></td></tr>'
         for p in d["proyeccion"])
+
+    # ---------- semanas del cronograma: salen de ETAPAS ----------
+    sem_total = sum(e[1] for e in ETAPAS)
+    sem_club = sum(e[1] for e in ETAPAS if "We Club" in e[2])
+    sem_empresa = sem_total - sem_club
+
+    # ---------- alumbrado público: lo que solo sale si el cliente lo paga ----------
+    ap = d.get("alumbrado", 0.0)
+    hay_ap = ap > 0
+    #  13 % y no 13,0 %; pero 12,5 % si así lo escribieron.
+    ap_txt = pct(ap, 0 if abs(ap * 100 - round(ap * 100)) < 1e-9 else 1)
+    #  Alumbrado que el comercializador sigue cobrando sobre el Cv, por kWh
+    #  cubierto. Es 0 si no paga alumbrado o si ALUMBRADO_SOBRE_CV es False.
+    ap_cv = d.get("cv_facturado", d["cv"]) - d["cv"]
+    fila_ap = ('<div class="dato"><div class="k">Alumbrado público</div>'
+               '<div class="v">' + ap_txt + '</div></div>') if hay_ap else ""
+    red_incluye = ("con la contribución y el alumbrado público incluidos"
+                   if hay_ap else "con la contribución incluida")
+    cv_frase = (f"<b>{cop(d['cv'],2)}</b> por kWh, más el alumbrado público sobre "
+                f"ese cargo, <b>{cop(ap_cv,2)}</b>. Sumando todo"
+                if ap_cv > 0 else
+                f"<b>{cop(d['cv'],2)}</b> por kWh. Sumando las dos cosas")
+    antes_txt = ("todo su consumo comprado a la red, con el alumbrado público incluido"
+                 if hay_ap else "todo su consumo comprado a la red")
+    comerc_ap = ", y el alumbrado público sobre lo que le factura" if hay_ap else ""
+    supuesto_ap = (f"<li>El alumbrado público se mantiene en {ap_txt}. Si su "
+                   f"municipio le aplica un tope mensual, el ahorro por este "
+                   f"concepto puede ser menor.</li>") if hay_ap else ""
+    cambia_ap = ", y sobre ella no paga alumbrado público" if hay_ap else ""
 
     return f"""<!DOCTYPE html><html><head><meta charset="utf-8">
 <style>{CSS}</style></head><body>
@@ -477,6 +515,7 @@ def construir_html(d):
       <div class="dato"><div class="k">Correo</div><div class="v">{d['correo']}</div></div>
       <div class="dato"><div class="k">Consumo promedio</div><div class="v">{num(d['consumo'])} kWh/mes</div></div>
       <div class="dato"><div class="k">Tarifa que paga hoy</div><div class="v">{cop(d['cu'],2)} /kWh</div></div>
+      {fila_ap}
       <div class="dato"><div class="k">Plan</div><div class="v">Estándar</div></div>
     </div>
     <div class="col">
@@ -491,9 +530,10 @@ def construir_html(d):
           {pct(d['ahorro_pct'])} menos<br>
           <span style="font-size:9.5pt; font-weight:normal; color:{GRIS}">
             en su factura de energía</span></p>
-        <p class="chico gris" style="margin:2mm 0 0 0">Es el
-          <b>{pct(d['descuento'],0)}</b> de descuento aplicado sobre el
-          <b>{pct(d['cobertura'],1)}</b> de su consumo que le cubrimos.</p>
+        <p class="chico gris" style="margin:2mm 0 0 0">Es un descuento de entre el
+          <b>{pct(d['rango_min'],0)}</b> y el <b>{pct(d['rango_max'],0)}</b>
+          sobre el <b>{pct(d['cobertura'],1)}</b> de su consumo que le
+          cubrimos, y puede ser más si actualmente paga alumbrado público.</p>
       </div>
       <div class="caja-borde" style="margin-top:4mm">
         <h3 style="margin-top:0">Energía que le cubrimos</h3>
@@ -510,15 +550,14 @@ def construir_html(d):
   <div class="caja" style="margin-top:5mm">
     <h3 style="margin-top:0">Cómo se calcula</h3>
     <p style="margin:0 0 3mm 0">Hoy cada kWh de la red le cuesta
-    <b>{cop(d['costo_red_kwh'],2)}</b>, con la contribución incluida. Nosotros le
+    <b>{cop(d['costo_red_kwh'],2)}</b>, {red_incluye}. Nosotros le
     vendemos esa energía a <b>{cop(d['cu_ce'],2)}</b> por kWh:
     <b>{cop(d['costo_red_kwh'] - d['cu_ce'],2)}</b> menos por cada kWh.</p>
     <p style="margin:0 0 3mm 0">Sobre esos mismos kWh su comercializador le sigue
-    cobrando el costo de comercialización, <b>{cop(d['cv'],2)}</b> por kWh. Sumando
-    las dos cosas, cada kWh que le cubrimos le queda en
+    cobrando el costo de comercialización, {cv_frase}, cada kWh que le cubrimos le queda en
     <b>{cop(d['costo_ce_kwh'],2)}</b>, y su ahorro real es de
     <b>{cop(d['ahorro_kwh'],2)}</b> por kWh.</p>
-    <div class="sello">{pct(d['descuento'],0)} de descuento por cada kWh que le cubrimos</div>
+    <div class="sello">Entre {pct(d['rango_min'],0)} y {pct(d['rango_max'],0)} de descuento por cada kWh que le cubrimos, y puede ser más si actualmente paga alumbrado público</div>
     <p class="chico gris" style="margin:2mm 0 0 0">
       Las tarifas de energía se indexan periódicamente. Las cifras de esta oferta
       se calculan con las tarifas vigentes a la fecha y se actualizan con las
@@ -538,7 +577,7 @@ def construir_html(d):
   <div class="caja-borde" style="text-align:center; margin-bottom:5mm">
     <div class="gris chico">ANTES PAGABA, EN UNA SOLA FACTURA</div>
     <div style="font-size:19pt; font-weight:bold; color:{GRIS}">{cop(d['factura_sin'])}</div>
-    <div class="chico gris">todo su consumo comprado a la red</div>
+    <div class="chico gris">{antes_txt}</div>
   </div>
 
   <h3>Ahora recibe dos facturas</h3>
@@ -547,7 +586,7 @@ def construir_html(d):
       <div class="de">Factura de su comercializador</div>
       <div class="val">{cop(d['pago_comercializador'])}</div>
       <div class="qué">{num(d['energia_red'])} kWh al precio de siempre,
-        más el costo de comercialización de los {num(d['exc1'])} kWh que le cubrimos</div>
+        más el costo de comercialización de los {num(d['exc1'])} kWh que le cubrimos{comerc_ap}</div>
     </div>
     <div class="col factura">
       <div class="de">Factura de We Club</div>
@@ -596,6 +635,7 @@ def construir_html(d):
       <li>Su consumo se mantiene. Si su consumo cambia, su ahorro cambia con él.</li>
       <li>Su participación en la comunidad se mantiene. Si se ajusta, el ahorro
         se recalcula sobre la nueva participación.</li>
+      {supuesto_ap}
     </ul>
   </div>
   <p class="nota">Las cifras son estimadas y dependen de su consumo real, de la
@@ -625,7 +665,7 @@ def construir_html(d):
       <ul>
         <li>Su medidor se reemplaza por un medidor inteligente, sin costo para usted.</li>
         <li>Parte de la energía que consume la genera una granja solar y se le acredita en su factura.</li>
-        <li>Paga menos por esa energía: un descuento sobre el costo unitario que paga hoy.</li>
+        <li>Paga menos por esa energía: un descuento sobre el costo unitario que paga hoy{cambia_ap}.</li>
         <li>Recibe reportes de su consumo y de su ahorro.</li>
       </ul>
     </div>
@@ -674,11 +714,13 @@ def construir_html(d):
     <b>Empieza a disfrutar del ahorro.</b> We Club se encarga de todos los
     trámites y de administrar la comunidad. Usted, de ahorrar.</div>
 
-  <h3 style="margin-top:6mm">Del primer contacto al primer ahorro: 16 semanas</h3>
+  <h3 style="margin-top:6mm">Del primer contacto al primer ahorro: {sem_total} semanas*</h3>
   {_crono()}
-  <p class="nota">Cuatro semanas dependen de su empresa: facilitar una copia de la
-  factura y firmar. Las doce restantes las gestiona We Club, sujeto a los tiempos
-  del Ministerio de Energía y del operador de red.</p>
+  <p class="nota">*Tiempo estimado. De estas {sem_total} semanas, {sem_empresa}
+  dependen de su empresa (facilitar la copia de la factura y firmar) y
+  {sem_club} las gestiona We Club. Estas últimas pueden variar según los
+  trámites ante el Ministerio de Energía, que es quien autoriza, y ante el
+  operador de red.</p>
 </div>
 
 <!-- ============ 7. RIESGOS ============ -->
@@ -785,7 +827,8 @@ def construir_html(d):
 # ARMAR LOS DATOS Y RENDERIZAR
 # =========================================================
 
-def armar_datos(form, sim, r, au, proyeccion, consumo, cu, cv, cu_ce):
+def armar_datos(form, sim, r, au, proyeccion, consumo, cu, cv, cu_ce,
+                alumbrado=0.0):
     """Junta lo del formulario con lo que la interfaz ya calculó.
 
     No recalcula nada: `r`, `au` y `proyeccion` son exactamente los mismos
@@ -818,8 +861,15 @@ def armar_datos(form, sim, r, au, proyeccion, consumo, cu, cv, cu_ce):
         "pago_comercializador": r["pago_red"] + r["cargo_cv"],
         "ahorro_mes": r["ahorro_mes"], "ahorro_anual": r["ahorro_anual"],
         "ahorro_pct": r["ahorro_pct"],
-        "costo_red_kwh": au["costo_red"], "costo_ce_kwh": cv + cu_ce,
+        #  Alumbrado público: 0 si el cliente no lo paga. cv_facturado es lo que
+        #  el comercializador sigue cobrando por kWh cubierto (Cv con su
+        #  alumbrado, si aplica).
+        "alumbrado": alumbrado, "cv_facturado": au["cv_facturado"],
+        "costo_red_kwh": au["costo_red"], "costo_ce_kwh": au["cv_facturado"] + cu_ce,
         "ahorro_kwh": au["total"], "descuento": au["descuento_efectivo"],
+        #  El descuento se le muestra al cliente como rango, no como cifra
+        #  fija. Los dos extremos se cambian en simulador_ce.py.
+        "rango_min": sim.RANGO_DESCUENTO_MIN, "rango_max": sim.RANGO_DESCUENTO_MAX,
         "proyeccion": proyeccion,
         "acumulado_total": proyeccion[-1]["acumulado"] if proyeccion else 0,
         "infl_red": sim.INFLACION_RED_ANUAL, "infl_ce": sim.INFLACION_CE_ANUAL,
