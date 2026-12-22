@@ -78,13 +78,14 @@ def millones(v):
 #  Esta interfaz no define ninguna regla de negocio: solo las usa.
 
 
-# --- Opciones de descuento que se ofrecen ---------------------------------
-#  "Otro" queda para un descuento pactado por fuera de estos valores: sin él,
-#  un 7 % negociado obligaría a tocar el código.
-#  DESCUENTO_INICIAL es solo cuál botón viene pulsado al abrir la página: la
-#  calculadora trabaja siempre con el que esté seleccionado.
-DESCUENTOS = ("10 %", "Otro")
-DESCUENTO_INICIAL = "10 %"
+# --- Valores con los que arranca la página --------------------------------
+#  El CU y el Cv se pueden cambiar en la barra lateral, y el consumo lo
+#  escribe el cliente: esto es solo el valor que traen al abrir la página.
+#  El descuento NO está aquí: es fijo y vive en simulador_ce.py
+#  (DESCUENTO_CU y el rango que se muestra, RANGO_DESCUENTO_MIN/MAX).
+CU_INICIAL = 915.0          # COP/kWh
+CV_INICIAL = 130.0          # COP/kWh
+CONSUMO_INICIAL = 15_000.0  # kWh/mes
 
 
 # --- Hasta dónde puede llegar la proyección -------------------------------
@@ -213,20 +214,21 @@ LOGO = _logo_data_uri()
 # =========================================================
 
 AYUDA = {
-    "factura":
-        "El total de tu última factura de energía. Si no la tienes a mano, "
-        "un estimado sirve.",
-
     "consumo":
         "Tu consumo promedio de los últimos 6 a 12 meses.",
 
     "ahorro":
-        "Lo que dejarías de pagar cada mes con el plan Estándar. Es tu factura "
-        "de hoy menos lo que pagarías con We Club.",
+        "Lo que dejarías de pagar con el plan Estándar, al año y al mes. Es tu "
+        "factura de hoy menos lo que pagarías con We Club.",
 
     "antes":
         "Lo que pagas hoy: todo tu consumo comprado a la red, con la "
         "contribución del 20 % incluida.",
+
+    #  La misma, para cuando el cliente paga alumbrado público.
+    "antes_alumbrado":
+        "Lo que pagas hoy: todo tu consumo comprado a la red, con la "
+        "contribución del 20 % y el alumbrado público incluidos.",
 
     "despues":
         "Tu nueva factura: lo que tu comercializador te sigue cobrando por la "
@@ -237,6 +239,13 @@ AYUDA = {
         "los kWh que cubrimos salen de tu consumo facturado, así que no pagan "
         "contribución, y sobre ellos solo pagas el cargo del comercializador "
         "más el precio acordado con We Club.",
+
+    #  La misma, para cuando el cliente paga alumbrado público.
+    "kwh_alumbrado":
+        "Toda tu energía sigue llegando por la red. Lo que cambia es el precio: "
+        "los kWh que cubrimos salen de tu consumo facturado, así que no pagan "
+        "contribución ni alumbrado público, y sobre ellos solo pagas el cargo "
+        "del comercializador más el precio acordado con We Club.",
 
     "basico":
         "El ahorro mínimo que podrías recibir.",
@@ -250,30 +259,12 @@ AYUDA = {
         "consumo mes a mes, no solo de tu promedio.",
 
     "cu":
-        "El valor por kWh de tu factura, antes de contribución.",
+        "El valor por kWh de tu factura, antes de contribución y alumbrado "
+        "público.",
 
     "cv":
-        "Comercialización. Ya está dentro del CU. El comercializador lo cobra "
-        "por cada kWh permutado (Art. 26, Res. CREG 174/2021).",
-
-    "contribuye":
-        "Sí: estratos 5 y 6 y comerciales. No: industriales exentos por código "
-        "CIIU (Ley 1430/2010, art. 2).",
-
-    "descuento_cu":
-        "Sirve para calcular el valor del kWh que entrega la comunidad. Se le "
-        "aplica este descuento al CU asignado y se le resta el Cv.",
-
-    "anios":
-        "Para la proyección. Se asume que la tarifa de red y el precio de WE "
-        "Power suben lo mismo cada año, así que el ahorro crece en pesos pero "
-        "el porcentaje de tu factura se mantiene.",
-
-    "pde":
-        "Porcentaje de Distribución de Excedentes: la tajada de la generación "
-        "de la planta que te corresponde. Los PDE de todos los miembros suman "
-        "100 % y ninguno puede llegar al 10 % (Art. 20 num. 1, Res. CREG "
-        "101 072 de 2025).",
+        "Componente comercialización. Está dentro del CU y lo puedes encontrar "
+        "en tu factura.",
 }
 
 
@@ -485,57 +476,44 @@ with st.sidebar:
                "que estás cambiando.")
 
     cu = st.number_input("Costo unitario CU (COP/kWh)",
-                         min_value=1.0, max_value=5000.0, value=915.0, step=1.0,
-                         help=AYUDA["cu"])
+                         min_value=1.0, max_value=5000.0, value=CU_INICIAL,
+                         step=1.0, help=AYUDA["cu"])
 
     cv = st.number_input("Componente Cv (COP/kWh)",
-                         min_value=0.0, max_value=5000.0, value=130.0, step=1.0,
-                         help=AYUDA["cv"])
+                         min_value=0.0, max_value=5000.0, value=CV_INICIAL,
+                         step=1.0, help=AYUDA["cv"])
 
-    contribuye = st.checkbox("Paga contribución del 20 %", value=True,
-                             help=AYUDA["contribuye"])
+    contribuye = st.checkbox("Paga contribución del 20 %", value=True)
 
-    #  Se escoge el DESCUENTO, no el precio: es el dato que se negocia. El
-    #  precio sale de ahí y se muestra abajo, en una casilla bloqueada para
-    #  que se vea que es un resultado y no algo que se escribe.
-    opcion = st.segmented_control(
-        "Descuento sobre CU asignado", DESCUENTOS,
-        default=DESCUENTO_INICIAL, help=AYUDA["descuento_cu"])
+    #  El alumbrado público no es un porcentaje fijo como la contribución: lo
+    #  pone cada municipio. Por eso, si se marca, se pide el porcentaje, que
+    #  arranca vacío a propósito: sin valor escrito se calcula sin alumbrado.
+    alumbrado = 0.0
+    if st.checkbox("Paga alumbrado público", value=False):
+        _alumbrado_pct = st.number_input(
+            "Porcentaje de alumbrado público (%)", min_value=0.0,
+            max_value=50.0, value=None, step=0.5,
+            placeholder="Escribe el porcentaje",
+            help="Cada municipio fija el suyo.")
+        if _alumbrado_pct is not None:
+            alumbrado = _alumbrado_pct / 100.0
 
-    #  Sin descuento escogido se calcula con 0 %, no se bloquea la página ni se
-    #  cae al valor inicial (eso último mostraba una cifra como si alguien la
-    #  hubiera elegido). Con 0 % el precio es el "precio neutro": la comunidad
-    #  no cede nada de tarifa y el ahorro viene solo de la contribución.
-    sin_descuento = opcion is None
-    if sin_descuento:
-        descuento = 0.0
-
-    if opcion == "Otro":
-        descuento = st.number_input("¿Cuánto?  (%)", min_value=0.0, max_value=60.0,
-                                    value=10.0, step=0.5,
-                                    help="Para un descuento pactado por fuera de "
-                                         "los valores de siempre.") / 100.0
-    elif not sin_descuento:
-        descuento = float(opcion.replace(" %", "")) / 100.0
-
-    cu_ce = sim.precio_por_descuento(cu, cv, descuento)
+    #  El descuento ya no se escoge en la página: es fijo (sim.DESCUENTO_CU),
+    #  para que nadie que entre lo pueda cambiar. El precio sale de ahí y se
+    #  muestra en una casilla bloqueada, para que se vea que es un resultado y
+    #  no algo que se escribe. Si cambian el CU o el Cv, se recalcula solo.
+    cu_ce = sim.precio_por_descuento(cu, cv, sim.DESCUENTO_CU)
 
     st.text_input("Valor del kWh de la comunidad (COP/kWh)",
                   value=cop(cu_ce, 2), disabled=True,
-                  help="Resulta del descuento seleccionado y de los valores "
+                  help="Resulta del descuento de We Club y de los valores "
                        "de CU y Cv.")
-
-    if sin_descuento:
-        st.caption("Calculado **sin descuento comercial**: el ahorro viene solo "
-                   "de la contribución evitada. Escoge un descuento para la "
-                   "oferta real.")
 
     #  El tope no es un capricho: con más de ANIOS_MAXIMOS la tabla de la
     #  proyección se pasa de la página 4 del informe y el PDF sale con una
     #  página extra medio vacía. Está medido, no estimado.
     anios = st.number_input("Período de proyección (años)",
-                            min_value=1, max_value=ANIOS_MAXIMOS, value=5, step=1,
-                            help=AYUDA["anios"])
+                            min_value=1, max_value=ANIOS_MAXIMOS, value=5, step=1)
 
     st.divider()
     st.caption(f"Planta: {num(sim.GENERACION_MENSUAL_KWH)} kWh/mes")
@@ -556,23 +534,12 @@ st.markdown("<div class='bajada'>sin invertir un solo peso "
             "y sin instalar un solo panel.</div>",
             unsafe_allow_html=True)
 
-por_kwh = st.toggle("Prefiero escribir mi consumo en kWh",
-                    help="Por defecto te pedimos la factura porque es el número "
-                         "que todo el mundo se sabe. El consumo se deduce solo.")
-
-if por_kwh:
-    consumo = st.number_input("¿Cuánto consumes al mes? (kWh)",
-                              min_value=1.0, value=15000.0, step=100.0,
-                              help=AYUDA["consumo"])
-    factura_mes = consumo * cu * (1 + contrib)
-    st.caption(esc(f"Eso equivale a una factura de unos {cop(factura_mes)} al mes."))
-else:
-    factura_mes = st.number_input("¿Cuánto pagas de luz al mes?",
-                                  min_value=1000.0, value=16_470_000.0,
-                                  step=100_000.0, format="%.0f",
-                                  help=AYUDA["factura"])
-    consumo = factura_mes / (cu * (1 + contrib))
-    st.caption(f"Eso son unos {num(consumo)} kWh al mes.")
+#  Se pide solo el consumo en kWh. Antes también se podía escribir cuánto se
+#  paga de luz y de ahí se deducía el consumo, pero la factura depende de
+#  varias cosas además del consumo y el resultado no era confiable. Se quitó.
+consumo = st.number_input("¿Cuánto consumes al mes? (kWh)",
+                          min_value=1.0, value=CONSUMO_INICIAL, step=100.0,
+                          help=AYUDA["consumo"])
 
 st.caption("✓ Sin inversión  ·  ✓ Sin obra  ·  ✓ Sigues con tu mismo comercializador")
 
@@ -583,7 +550,7 @@ st.caption("✓ Sin inversión  ·  ✓ Sin obra  ·  ✓ Sigues con tu mismo co
 if consumo < sim.CONSUMO_MINIMO_KWH:
     st.warning(f"Nuestro servicio está pensado para empresas con un consumo "
                f"desde **{num(sim.CONSUMO_MINIMO_KWH)} kWh al mes** — unos "
-               f"{cop(sim.CONSUMO_MINIMO_KWH * cu * (1 + contrib))} de factura. "
+               f"{cop(sim.CONSUMO_MINIMO_KWH * cu * (1 + contrib + alumbrado))} de factura. "
                f"Con {num(consumo)} kWh al mes todavía no podemos hacerte una "
                f"propuesta.\n\n**Escríbenos** y revisamos tu caso.")
     st.stop()
@@ -592,8 +559,8 @@ if cv > cu:
     st.error("El Cv no puede ser mayor que el CU. Revisa los supuestos.")
     st.stop()
 
-umb = sim.umbrales_precio(cu, cv, contrib)
-au = sim.ahorro_unitario_tipo1(cu, cv, cu_ce, contrib)
+umb = sim.umbrales_precio(cu, cv, contrib, alumbrado)
+au = sim.ahorro_unitario_tipo1(cu, cv, cu_ce, contrib, alumbrado)
 
 if cu_ce >= umb["techo_absoluto"]:
     st.error(esc(f"Con un precio de {cop(cu_ce, 2)} por kWh no habría ahorro. "
@@ -612,8 +579,8 @@ pde_est = sim.pde_por_cobertura(sim.PLAN_ESTANDAR, consumo)
 #  (2) El cupo depende de la energía libre que tenga la planta ese momento.
 #  Poner un número aquí sería prometer algo que no podemos sostener.
 
-r_bas = sim.balance_mensual(consumo, pde_bas, cu, cv, cu_ce, contrib)
-r_est = sim.balance_mensual(consumo, pde_est, cu, cv, cu_ce, contrib)
+r_bas = sim.balance_mensual(consumo, pde_bas, cu, cv, cu_ce, contrib, alumbrado)
+r_est = sim.balance_mensual(consumo, pde_est, cu, cv, cu_ce, contrib, alumbrado)
 
 #  El Estándar es el plan por defecto: alimenta el número grande y el
 #  antes/después.
@@ -629,25 +596,30 @@ st.divider()
 
 c1, c2 = st.columns([3, 2])
 with c1:
+    #  El anual va grande y el mensual pequeño debajo: así lo pidieron en la
+    #  revisión, y así sale también en el informe.
     st.metric("Tu ahorro estimado",
-              cop(r["ahorro_mes"]) + " / mes",
-              f"{cop(r['ahorro_anual'])} al año".replace("$ ", ""),
+              cop(r["ahorro_anual"]) + " / año",
+              f"{cop(r['ahorro_mes'])} al mes".replace("$ ", ""),
               delta_color="off", help=AYUDA["ahorro"])
 with c2:
     st.metric("De tu factura", pct(r["ahorro_pct"], 1),
               help="Cuánto baja tu factura en porcentaje.")
     #  En la revisión dijeron que este porcentaje no se entendía de dónde
     #  salía. Es el descuento por kWh aplicado solo sobre la parte cubierta.
-    st.caption(f"Es el {pct(au['descuento_efectivo'], 0)} de descuento aplicado "
-               f"sobre el {pct(r['cobertura'], 1)} de tu consumo que cubrimos.")
+    #  El descuento se muestra como rango, no como cifra fija (simulador_ce.py).
+    #  Con alumbrado público el descuento real se sale del rango por arriba;
+    #  por eso la frase lo avisa siempre, se pague o no.
+    st.caption(f"Es un descuento de entre el {pct(sim.RANGO_DESCUENTO_MIN, 0)} y "
+               f"el {pct(sim.RANGO_DESCUENTO_MAX, 0)} sobre el "
+               f"{pct(r['cobertura'], 1)} de tu consumo que cubrimos, y puede ser "
+               f"más si actualmente estás pagando alumbrado público.")
 
 st.progress(min(1.0, r["cobertura"]))
 st.markdown(
     f"<div class='nota'>Con el <b>plan Estándar</b> cubrimos el "
-    f"<b>{pct(r['cobertura'], 0)}</b> de tu consumo, con un "
-    f"<abbr title=\"{AYUDA['pde']}\">PDE</abbr> del <b>{pct(pde_actual, 2)}</b> "
-    f"de nuestra generación. El resto lo sigues pagando a tu comercializador "
-    f"al precio de siempre.</div>",
+    f"<b>{pct(r['cobertura'], 0)}</b> de tu consumo. El resto lo sigues "
+    f"pagando a tu comercializador al precio de siempre.</div>",
     unsafe_allow_html=True)
 
 st.info(f"**Es un estimado.** Está calculado con un consumo promedio de "
@@ -665,7 +637,8 @@ st.subheader("Tu factura, antes y después")
 
 a1, a2 = st.columns(2)
 with a1:
-    st.metric("Antes pagabas", cop(r["factura_sin"]), help=AYUDA["antes"])
+    st.metric("Antes pagabas", cop(r["factura_sin"]),
+              help=AYUDA["antes_alumbrado"] if alumbrado > 0 else AYUDA["antes"])
     st.caption(f"Le comprabas a la red los {num(consumo)} kWh que consumes.")
 with a2:
     #  El guion tiene que ser ASCII: Streamlit lo usa para saber que el delta
@@ -698,7 +671,9 @@ st.caption(f"Recibirás **dos facturas**: la de tu proveedor actual y la de la "
            f"correspondiente y con las tarifas que aplica cada uno. Tu "
            f"comercializador te cobra los {num(r['energia_red'])} kWh que no "
            f"alcanzamos a cubrir, al precio de siempre, más la comercialización "
-           f"de los {num(r['exc1'])} kWh que sí cubrimos.")
+           f"de los {num(r['exc1'])} kWh que sí cubrimos."
+           + (" El alumbrado público te lo sigue cobrando sobre lo que te "
+              "factura." if alumbrado > 0 else ""))
 
 st.caption(esc(f"Antes: {cop(r['factura_sin'])}.  Ahora: {cop(r['factura_con'])}.  "
                f"Te quedan {cop(r['ahorro_mes'])} en el bolsillo cada mes, "
@@ -715,14 +690,20 @@ st.subheader("Por cada kWh que te cubrimos")
 #  El 100 % de la escala es el kWh de la red, que siempre es el más caro:
 #  si no lo fuera no habría ahorro y la página se habría detenido más arriba.
 _base = au["costo_red"]
+#  El bloque gris es lo que el comercializador sigue cobrando por cada kWh
+#  cubierto: el Cv, con su alumbrado público si el cliente lo paga.
+_cv_fact = au["cv_facturado"]
 _pc_club = cu_ce / _base * 100
-_pc_com = cv / _base * 100
+_pc_com = _cv_fact / _base * 100
 _pc_hueco = 100 - _pc_club - _pc_com
 
 #  Con el hueco muy angosto el rótulo saldría cortado. Ahí se calla: la cifra
 #  grande de abajo ya lo dice, y más grande.
 _rotulo = cop(au["total"], 2) if _pc_hueco >= 14 else ""
-_com = cop(cv, 2) if _pc_com >= 11 else ""
+_com = cop(_cv_fact, 2) if _pc_com >= 11 else ""
+_ley_com = ("comercialización y su alumbrado público, que tu comercializador te "
+            "sigue cobrando" if _cv_fact > cv else
+            "comercialización, que tu comercializador te sigue cobrando")
 
 st.markdown(f"""
 <div class="kfila">
@@ -739,8 +720,8 @@ st.markdown(f"""
 </div>
 <div class="kleyenda">
   <b style="color:{AZUL}">&#9632;</b> energía de We Club &nbsp;·&nbsp;
-  <b style="color:#93A7C4">&#9632;</b> comercialización, que tu comercializador te
-  sigue cobrando &nbsp;·&nbsp; el espacio en blanco es lo que dejas de pagar
+  <b style="color:#93A7C4">&#9632;</b> {_ley_com} &nbsp;·&nbsp; el espacio en blanco
+  es lo que dejas de pagar
 </div>
 <div class="kremate">
   <div class="kcifra">{cop(au["total"], 2)}</div>
@@ -748,7 +729,7 @@ st.markdown(f"""
 </div>
 """.replace(chr(10), ""), unsafe_allow_html=True)
 
-st.caption(AYUDA["kwh"])
+st.caption(AYUDA["kwh_alumbrado"] if alumbrado > 0 else AYUDA["kwh"])
 
 
 
@@ -775,8 +756,8 @@ for col, nombre, res, ayuda, pie in PLANES:
         #  contenedor concreto. Sin ella habria que adivinar nombres de clase
         #  que cambian en cada version.
         with st.container(border=True, key="plan-" + nombre.lower()):
-            st.metric(nombre, cop(res["ahorro_mes"]), help=ayuda)
-            st.caption(esc(f"al mes  ·  {millones(res['ahorro_anual'])} al año  ·  "
+            st.metric(nombre, cop(res["ahorro_anual"]), help=ayuda)
+            st.caption(esc(f"al año  ·  {millones(res['ahorro_mes'])} al mes  ·  "
                            f"{pct(res['ahorro_pct'], 1)} de tu factura"))
             st.progress(min(1.0, res["cobertura"]))
             st.caption(f"Cubrimos el {pct(res['cobertura'], 0)} de tu consumo")
@@ -793,13 +774,14 @@ with p3:
 st.info("**¿Te interesa el plan Premium?** Es a la medida: revisamos tu consumo "
         "mes a mes y te pasamos la cifra. **Comunícate con nosotros.**")
 
-#  Ningún usuario puede recibir más de cierta energía al mes, así que con
-#  consumos muy altos el Básico y el Estándar terminan dando lo mismo. Se le
-#  explica sin nombrar el tope ni la norma.
+#  El Básico es un PDE del 3 %, pero sin pasarse del Estándar. Con consumos
+#  BAJOS el Estándar queda por debajo de ese 3 % (pasa por debajo de
+#  PDE_ESCENARIO_MINIMO x generación mensual / TOPE_CONSUMO: hoy 5.625 kWh), y
+#  entonces el Básico se topa contra él y los dos dan lo mismo. Con consumos
+#  altos nunca pasa: el Estándar llega al tope legal y el Básico se queda en 3 %.
 if abs(pde_bas - pde_est) < 1e-9:
-    st.warning("Con tu consumo, el Básico y el Estándar te dan lo mismo: ya "
-               "estarías recibiendo el máximo que le podemos asignar a un solo "
-               "usuario. **Comunícate con nosotros** para revisar tu caso.")
+    st.warning(f"Con tu consumo, el plan Básico y el Estándar te dan lo mismo: "
+               f"los dos cubren el {pct(r_est['cobertura'], 0)} de tu consumo.")
 
 
 # =========================================================
@@ -813,6 +795,10 @@ PILARES = [
     ("⚡ Energía más barata",
      "El kWh que cubrimos te sale más barato que el que te cobra tu "
      "comercializador."),
+    ("🧾 Sin contribución ni alumbrado",
+     "Los kWh que cubrimos salen de tu consumo facturado, así que no pagan "
+     "el 20 % de contribución ni el alumbrado público.")
+    if alumbrado > 0 else
     ("🧾 Sin contribución",
      "Los kWh que cubrimos salen de tu consumo facturado, así que no pagan "
      "el 20 % de contribución."),
@@ -846,7 +832,8 @@ st.markdown(
 # =========================================================
 
 #  Se calcula aquí afuera porque el informe en PDF también la necesita.
-proy = sim.proyectar(consumo, pde_actual, cu, cv, cu_ce, contrib, int(anios))
+proy = sim.proyectar(consumo, pde_actual, cu, cv, cu_ce, contrib, int(anios),
+                     alumbrado)
 
 with st.expander("Ver cómo crece tu ahorro con los años"):
 
@@ -987,7 +974,7 @@ if generar:
              "fecha": fecha.strftime("%d/%m/%Y"),
              "asesor_nombre": ASESOR_NOMBRE, "asesor_tel": ASESOR_TEL,
              "asesor_mail": ASESOR_MAIL},
-            sim, r, au, proy, consumo, cu, cv, cu_ce)
+            sim, r, au, proy, consumo, cu, cv, cu_ce, alumbrado)
         base = "Informe WE Club - " + (nombre.strip() or "cliente")
         #  El HTML siempre se puede generar: es texto, no depende de nada.
         st.session_state["html"] = informe_pdf.construir_html(datos).encode("utf-8")
