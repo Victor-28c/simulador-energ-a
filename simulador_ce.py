@@ -27,6 +27,31 @@ CONTRIBUCION = 0.20
 
 TIPO1_EXENTO_DE_CONTRIBUCION = True
 
+#   Alumbrado público: es un impuesto municipal y cada municipio fija el suyo
+#   (en Cúcuta, 13 % de lo que factura el comercializador por energía). Por eso
+#   no hay un valor aquí: el porcentaje lo escribe el asesor en la página, y
+#   si el cliente no lo paga, vale 0 y todo da igual que sin alumbrado.
+#   Los kWh que cubre la comunidad ya no pagan alumbrado, pero el comercializador
+#   sigue facturando el Cv por ellos. Esta variable dice si ese Cv también paga
+#   alumbrado. True es lo conservador: el ahorro sale un poco MENOR.
+ALUMBRADO_SOBRE_CV = True
+
+#   Descuento sobre el CU con el que se calcula TODO el ahorro. Es fijo: en la
+#   página ya no se puede cambiar. El precio del kWh de la comunidad no se
+#   escribe aparte, sale de aquí (ver sección 6):
+#       precio = CU x (1 - DESCUENTO_CU) - Cv
+DESCUENTO_CU = 0.10
+
+#   Rango de descuento que se le MUESTRA al cliente, en la página y en el PDF.
+#   Con DESCUENTO_CU = 10 % el descuento real por kWh da justo 10 % si el
+#   cliente no paga contribución y 25 % si la paga, sea cual sea el CU o el Cv.
+#   Si se cambia DESCUENTO_CU, hay que revisar que este rango siga cuadrando.
+#   Si además paga alumbrado público, el descuento real sube por encima de este
+#   rango (con 13 % de alumbrado y contribución, ~31 %). Por eso el texto que
+#   ve el cliente añade que puede ser más si paga alumbrado público.
+RANGO_DESCUENTO_MIN = 0.10
+RANGO_DESCUENTO_MAX = 0.25
+
 
 # =========================================================
 # 4. PARÁMETROS DE DIMENSIONAMIENTO
@@ -41,7 +66,7 @@ TOPE_CONSUMO = 0.80
 
 #   Segmento objetivo: empresas, no hogares (RN-011). Por debajo de esto la
 #   herramienta no cotiza.
-CONSUMO_MINIMO_KWH = 4500.0
+CONSUMO_MINIMO_KWH = 3000.0
 
 
 # =========================================================
@@ -64,8 +89,8 @@ INFLACION_CE_ANUAL = 0.05
 #
 #   Con CU 915 y Cv 130:  5 % -> $739,25   ·   10 % -> $693,50
 #
-#   Aquí no hay un descuento "de casa": el modelo calcula con el que le
-#   pasen. Cuál viene pulsado al abrir la página es cosa de la interfaz.
+#   La página calcula siempre con DESCUENTO_CU (sección 3). La función recibe
+#   el descuento como dato para poder probar otros valores sin tocar nada.
 
 
 def precio_por_descuento(cu, cv, descuento):
@@ -286,85 +311,105 @@ def repartir_por_consumo(consumos):
 
 #  semáforo del precio
 
-def umbrales_precio(cu, cv, contrib):
+def cv_facturado(cv, alumbrado=0.0):
+    """Lo que el comercializador sigue cobrando por cada kWh que cubre la
+    comunidad: el Cv, más su alumbrado público si ALUMBRADO_SOBRE_CV."""
+    return cv * (1 + alumbrado) if ALUMBRADO_SOBRE_CV else cv
+
+
+def umbrales_precio(cu, cv, contrib, alumbrado=0.0):
     """Solo dice si el precio es sano, alto o inviable."""
     return {
 
         "neutro_tarifa": cu - cv,
 
-        "techo_absoluto": cu * (1 + contrib) - cv,
+        "techo_absoluto": cu * (1 + contrib + alumbrado) - cv_facturado(cv, alumbrado),
     }
 
 
 # BLOQUE 1: el ahorro de UN kWh (el átomo de todo el modelo)
 
-def ahorro_unitario_tipo1(cu, cv, cu_ce, contrib):
+def ahorro_unitario_tipo1(cu, cv, cu_ce, contrib, alumbrado=0.0):
     """
     lo que pasa cuando la ce entrega un kwh:
 
       1. Ese kWh desaparece de su factura de la red
-      2. ...y con él desaparece su contribución
-      3. Pero el comercializador le cobra el Cv
+      2. ...y con él desaparecen su contribución y su alumbrado público
+      3. Pero el comercializador le cobra el Cv (con su alumbrado, si aplica)
       4. Y le paga a la comunidad su precio
 
-    Neto:  CU × (1 + contrib) − Cv − CU_CE
+    Neto:  CU × (1 + contrib + alumbrado) − Cv × (1 + alumbrado) − CU_CE
 
+    Con alumbrado = 0 es exactamente la fórmula de antes.
     """
+    cv_fact = cv_facturado(cv, alumbrado)
+
     # Pedazo 1: lo que gana en el precio de la energía.
     por_tarifa = cu - cv - cu_ce
 
     # Pedazo 2
     por_contribucion = cu * contrib if TIPO1_EXENTO_DE_CONTRIBUCION else 0.0
 
-    total = por_tarifa + por_contribucion
-    costo_red = cu * (1 + contrib)   # lo que ese kWh le cuesta hoy, con contribucion
+    # Pedazo 3: el alumbrado que deja de pagar sobre el CU, menos el que sigue
+    # pagando sobre el Cv (si ALUMBRADO_SOBRE_CV).
+    por_alumbrado = cu * alumbrado - (cv_fact - cv)
+
+    total = por_tarifa + por_contribucion + por_alumbrado
+    # lo que ese kWh le cuesta hoy, con contribución y alumbrado
+    costo_red = cu * (1 + contrib + alumbrado)
 
     return {
         "por_tarifa": por_tarifa,
         "por_contribucion": por_contribucion,
+        "por_alumbrado": por_alumbrado,
         "total": total,
         "costo_red": costo_red,
+        "cv_facturado": cv_fact,
         "descuento_efectivo": total / costo_red if costo_red > 0 else 0.0,
     }
 
 
 # BLOQUE 2 y 3: las dos facturas del mes, y la resta
 
-def balance_mensual(consumo, pde, cu, cv, cu_ce, contrib):
+def balance_mensual(consumo, pde, cu, cv, cu_ce, contrib, alumbrado=0.0):
     """Arma UN mes con el consumo promedio y saca el ahorro.
 
-        SIN comunidad   consumo × cu × 1,20
+        (a = alumbrado público; 0 si no lo paga)
 
-        CON comunidad   (consumo−asignada) × cu × 1,20   = ....
-                        asignada × (cargo Cv)            = ....
-                        asignada × cu_ce                 = ....
-                                                           ────────────
-                                                           $suma de los 3
+        SIN comunidad   consumo × cu × (1 + contrib + a)
+
+        CON comunidad   (consumo−asignada) × cu × (1 + contrib + a)   = ....
+                        asignada × Cv × (1 + a)                         = ....
+                        asignada × cu_ce                                = ....
+                                                                          ────────────
+                                                                          $suma de los 3
 
         AHORRO = sin_ce − con_ce                 = $....
 
-    Comprobación (BLOQUE 3): solo confirma, coge lo asignado y lo multiplica por el ahorro(CU × (1 + contribución) − Cv − CU_CE = ...).
+    Comprobación (BLOQUE 3): solo confirma, coge lo asignado y lo multiplica por el ahorro(CU × (1 + contribución + a) − Cv × (1 + a) − CU_CE = ...).
     """
     asignada = energia_asignada(pde)
 
     exc1 = min(asignada, consumo)
     exc2 = max(asignada - consumo, 0.0)
 
-    # --- Factura SIN comunidad: compra todo su consumo a la red, con impuesto
-    factura_sin = consumo * cu * (1 + contrib)
+    # --- Factura SIN comunidad: compra todo su consumo a la red, con
+    #     contribución y alumbrado público
+    factura_sin = consumo * cu * (1 + contrib + alumbrado)
 
     # --- Factura CON comunidad: queda partida en tres renglones
     # 1) Lo que le sigue comprando a la red (lo que la CE no alcanzó a cubrir).
-    #    Paga precio completo y sí carga contribución.
+    #    Paga precio completo y sí carga contribución y alumbrado.
     energia_red = consumo - exc1
-    pago_red = energia_red * cu * (1 + contrib)
+    pago_red = energia_red * cu * (1 + contrib + alumbrado)
     # 2) El cargo del Art. 26: por cada kWh permutado el comercializador acredita
     #    el CUv y cobra de vuelta el Cv. Este es el renglón que casi todos los
-    #    modelos olvidan.
-    cargo_cv = exc1 * cv
+    #    modelos olvidan. Si ALUMBRADO_SOBRE_CV, el Cv carga su alumbrado.
+    cargo_cv = exc1 * cv_facturado(cv, alumbrado)
     # 3) Lo que le paga a la comunidad. Modalidad "páguelo asignado": se le cobra
-    #    TODO lo asignado, no solo lo permutado. Y no carga contribución, porque
-    #    no es el servicio público regulado sino una compraventa aparte.
+    #    TODO lo asignado, no solo lo permutado. Y no carga contribución ni
+    #    alumbrado, porque no es el servicio público regulado sino una
+    #    compraventa aparte, que no va en la factura del comercializador.
     pago_ce = asignada * cu_ce
     factura_con = pago_red + cargo_cv + pago_ce
 
@@ -391,11 +436,12 @@ def balance_mensual(consumo, pde, cu, cv, cu_ce, contrib):
 
 # --- Proyección: repite el mes del BLOQUE 2 una vez por año -----------------
 
-def proyectar(consumo, pde, cu0, cv0, cu_ce0, contrib, anios):
+def proyectar(consumo, pde, cu0, cv0, cu_ce0, contrib, anios, alumbrado=0.0):
     """Vuelve a armar el mismo mes año por año, moviendo solo los precios.
 
     El CU y el Cv suben con la inflación de la red; el CU_CE con la de la CE.
     El PDE no se mueve: se asume que el acuerdo con la comunidad se mantiene.
+    El porcentaje de alumbrado público tampoco se mueve.
 
     Hoy las dos inflaciones están en 5 %. Con ellas iguales el ahorro crece en
     pesos —porque la factura también crece— pero se queda en el mismo
@@ -407,7 +453,8 @@ def proyectar(consumo, pde, cu0, cv0, cu_ce0, contrib, anios):
     for a in range(anios):
         f = (1 + INFLACION_RED_ANUAL) ** a
         g = (1 + INFLACION_CE_ANUAL) ** a
-        r = balance_mensual(consumo, pde, cu0 * f, cv0 * f, cu_ce0 * g, contrib)
+        r = balance_mensual(consumo, pde, cu0 * f, cv0 * f, cu_ce0 * g, contrib,
+                            alumbrado)
         acumulado += r["ahorro_anual"]
         filas.append({
             "anio": a + 1,
