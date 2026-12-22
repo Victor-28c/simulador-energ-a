@@ -43,8 +43,16 @@ fórmula para calcularlo:
 precio = CU × (1 − descuento) − Cv
 ```
 
-El **CU** y el **Cv** se ingresan en la página, y el **descuento** se selecciona
-ahí mismo. O sea que el precio no se escribe a mano: sale de esos tres valores.
+El **CU** y el **Cv** se ingresan en la página, y el **descuento** es fijo: es la
+constante `DESCUENTO_CU` (hoy 10 %) y en la página no se puede cambiar. O sea que
+el precio no se escribe a mano: sale de esos tres valores.
+
+Al cliente no se le muestra un descuento fijo sino un **rango** (hoy entre 10 % y
+25 %), que está en `RANGO_DESCUENTO_MIN` y `RANGO_DESCUENTO_MAX`. Con un 10 % sobre
+el CU, el descuento real por kWh da justo 10 % si el cliente no paga contribución
+y 25 % si la paga. Si además paga alumbrado público, el descuento real sube por
+encima de ese rango; por eso el texto que ve el cliente dice que puede ser más si
+paga alumbrado público.
 
 Es la misma fórmula del Excel del socio, y está verificada contra ese Excel en
 192 escenarios sin una sola diferencia.
@@ -85,10 +93,11 @@ Si el PDE que sale se pasa del máximo por usuario, se recorta ahí.
 Arma dos facturas y las resta:
 
 ```
-SIN comunidad     consumo × CU × 1,20
+SIN comunidad     consumo × CU × (1 + contribución + alumbrado)
 
-CON comunidad     lo que le sigue comprando a la red, con contribución
-                + el cargo de comercialización por los kWh que le cubrimos
+CON comunidad     lo que le sigue comprando a la red, con contribución y alumbrado
+                + el cargo de comercialización por los kWh que le cubrimos,
+                  con su alumbrado
                 + lo que le paga a la comunidad por la energía asignada
 
 AHORRO            la diferencia entre las dos
@@ -97,6 +106,22 @@ AHORRO            la diferencia entre las dos
 Ese segundo renglón es el cargo que el comercializador sigue cobrando por cada
 kWh que le cubrimos. Es el que casi todos los modelos olvidan, y sin él el ahorro
 sale más alto de lo que en realidad es.
+
+**El alumbrado público** es un impuesto municipal: cada municipio fija su
+porcentaje (en Cúcuta, 13 % de lo que factura el comercializador por energía).
+Por eso no tiene un valor fijo en el código: en la barra lateral se marca si el
+cliente lo paga y se escribe el porcentaje. Si no lo paga, vale 0 y todo da igual
+que antes. Los kWh que cubre la comunidad dejan de pagarlo, igual que la
+contribución. Por cada uno, el ahorro queda así:
+
+```
+CU × (1 + contribución + alumbrado) − Cv × (1 + alumbrado) − precio de la comunidad
+```
+
+El `× (1 + alumbrado)` del Cv es lo conservador: supone que el comercializador
+también cobra alumbrado sobre el cargo de comercialización. Se quita poniendo
+`ALUMBRADO_SOBRE_CV = False`. Los topes mensuales que algunos municipios ponen al
+alumbrado no se calculan; el informe lo advierte en los supuestos.
 
 Devuelve todo desglosado: la energía asignada, la que sigue comprando a la red,
 la factura de antes, la de ahora partida en sus tres pedazos, el ahorro del mes,
@@ -117,8 +142,7 @@ calculadora y los muestra.
 
 **Qué se puede ver, de arriba abajo:**
 
-- **La entrada.** El cliente escribe una sola cosa: cuánto paga de luz al mes.
-  También puede escribir su consumo en kWh, si lo sabe.
+- **La entrada.** El cliente escribe una sola cosa: cuánto consume al mes, en kWh.
 - **El ahorro**, que es el número por el que vino, y ese mismo ahorro como
   porcentaje de su factura.
 - **Su factura antes y después**, con el desglose de las dos facturas que va a
@@ -132,8 +156,8 @@ calculadora y los muestra.
 - **El formulario** para descargar el informe.
 
 Tiene además una **barra lateral** con los supuestos técnicos —el CU, el Cv, la
-contribución, el descuento pactado, el comercializador del cliente—. Esa la
-maneja el asesor, no el cliente.
+contribución, el alumbrado público con su porcentaje y el valor del kWh de la
+comunidad, que solo se muestra—. Esa la maneja el asesor, no el cliente.
 
 La página también bloquea lo que no se debe cotizar: si el consumo está por
 debajo del mínimo, o si el precio quedara tan alto que no habría ahorro, se
@@ -185,7 +209,7 @@ imprime a PDF desde el navegador. Sale idéntico porque es la misma plantilla.
 |---|---|---|
 | **Cada usuario por debajo del 10 %** de la generación de la planta | `PDE_MAXIMO_LEGAL = 0.099` | Es el máximo legal por usuario. Se deja en 9,9 % para no quedar justo sobre el límite. |
 | **Contribución del 20 %** | `CONTRIBUCION = 0.20` | Es la contribución que pagan los usuarios comerciales e industriales. En la página se marca si el cliente la paga o no. |
-| **Consumo mínimo de 4.500 kWh/mes** | `CONSUMO_MINIMO_KWH` | Es el consumo mínimo para hacer una oferta. Por debajo de eso la página no cotiza. |
+| **Consumo mínimo de 3.000 kWh/mes** | `CONSUMO_MINIMO_KWH` | Es el consumo mínimo para hacer una oferta. Por debajo de eso la página no cotiza. |
 
 El **PDE que muestra la herramienta es una estimación** derivada del consumo del
 cliente. El definitivo se pacta al firmar.
@@ -206,6 +230,10 @@ regado por el archivo. Estos valores se pueden cambiar según lo que se quiera.
 | `TOPE_CONSUMO` | Qué parte del consumo cubre el plan Estándar | 80 % |
 | `PDE_ESCENARIO_MINIMO` | El PDE del plan Básico | 3 % |
 | `INFLACION_RED_ANUAL` / `INFLACION_CE_ANUAL` | Cuánto sube cada precio al año en la proyección | 5 % y 5 % |
+| `CONSUMO_MINIMO_KWH` | Consumo mínimo para cotizar | 3.000 kWh/mes |
+| `DESCUENTO_CU` | Descuento sobre el CU con el que se calcula el ahorro | 10 % |
+| `ALUMBRADO_SOBRE_CV` | Si el alumbrado público también se cobra sobre el Cv de los kWh que cubre la comunidad | Sí (lo conservador) |
+| `RANGO_DESCUENTO_MIN` / `RANGO_DESCUENTO_MAX` | El rango de descuento que se le muestra al cliente | 10 % y 25 % |
 
 Si dejas las dos inflaciones distintas, los textos de la página y del informe se
 reacomodan solos: dejan de decir "suben lo mismo" y explican qué pasa con la
@@ -215,7 +243,7 @@ brecha.
 
 | Constante | Qué es |
 |---|---|
-| `DESCUENTOS` | Los descuentos del selector. Hoy "10 %" y "Otro". |
+| `CU_INICIAL`, `CV_INICIAL`, `CONSUMO_INICIAL` | Los valores con los que arranca la página: 915, 130 y 15.000. El CU y el Cv se pueden cambiar en la barra lateral. |
 | `ASESOR_NOMBRE`, `ASESOR_TEL`, `ASESOR_MAIL` | Los datos del asesor que salen en el informe. Se cambian aquí. |
 | `COMERCIALIZADORES` | La lista del desplegable. Conviene revisarla de vez en cuando. |
 | `ANIOS_MAXIMOS` | Los años máximos de proyección. Son 10, y se puede cambiar. |
@@ -225,7 +253,7 @@ brecha.
 | Constante | Qué es |
 |---|---|
 | `NOMBRE_SPV` | Quién estructura el proyecto y administra la comunidad. Hoy, "We Club". Se cambia aquí si cambia el nombre. |
-| `ETAPAS` | Las cuatro etapas del cronograma de la página 6, con sus semanas. El dibujo se reacomoda solo. |
+| `ETAPAS` | Las cuatro etapas del cronograma de la página 6, con sus semanas. El dibujo, el total del título y la nota del asterisco se reacomodan solos. |
 
 
 ---
